@@ -1,0 +1,37 @@
+* { box-sizing: border-box; }
+body { margin: 0; padding: 10px; font: 13px/1.5 "Microsoft YaHei", system-ui, sans-serif; color: #222; width: 100%; }
+button { cursor: pointer; border: 1px solid #ccc; background: #fff; border-radius: 4px; padding: 4px 10px; font: inherit; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: #00a6a7; border-color: #00a6a7; color: #fff; }
+button.danger { color: #c00; }
+button.mini { padding: 0 6px; font-size: 12px; margin-left: 6px; }
+input, textarea, select { width: 100%; font: inherit; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; margin: 4px 0; }
+label { display: block; margin: 6px 0; }
+label.check { display: flex; align-items: center; gap: 6px; }
+label.check input { width: auto; margin: 0; }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.row > * { flex: 1; width: auto; }
+.row > button { flex: 0 0 auto; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid #ddd; margin-bottom: 8px; }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; }
+.tabs button.active { border-bottom-color: #00a6a7; color: #00a6a7; font-weight: bold; }
+.tab { display: none; }
+.tab.active { display: block; }
+.card { border: 1px solid #e2e2e2; border-radius: 6px; padding: 8px; margin: 8px 0; background: #fafafa; }
+.card.disabled { opacity: 0.55; }
+.card-title { font-weight: bold; color: #007c7d; }
+.meta { color: #888; font-size: 12px; margin: 4px 0; word-break: break-all; }
+.hint { color: #999; font-size: 12px; }
+.conv { max-height: 220px; overflow-y: auto; border: 1px solid #eee; border-radius: 4px; padding: 6px; margin: 6px 0; }
+.msg { padding: 3px 0; border-bottom: 1px dashed #f0f0f0; }
+.msg.me span { color: #0a6; }
+.msg.them span { color: #333; }
+.err { color: #c00; }
+.ok { color: #080; }
+.file-btn { display: inline-block; border: 1px solid #ccc; border-radius: 4px; padding: 4px 10px; cursor: pointer; background: #fff; }
+.tpl-block { margin: 6px 0; }
+.tpl-block b { color: #555; }
+.tpl-block > div { color: #333; margin-top: 2px; word-break: break-word; }
+details { margin: 6px 0; }
+summary { cursor: pointer; color: #555; }
+#status { font-size: 12px; }

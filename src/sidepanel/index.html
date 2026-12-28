@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>BOSS 回复助手</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <nav class="tabs">
+    <button data-tab="chat" class="active">对话</button>
+    <button data-tab="greet">打招呼</button>
+    <button data-tab="memory">记忆</button>
+    <button data-tab="settings">设置</button>
+  </nav>
+
+  <section id="chat" class="tab active">
+    <div class="row">
+      <button id="btnRead">读取当前对话</button>
+      <span id="status" role="status" aria-live="polite"></span>
+    </div>
+    <label>岗位信息（可选）
+      <textarea id="jobText" rows="2"></textarea>
+    </label>
+    <div id="savedJobMeta" class="meta"></div>
+    <details>
+      <summary>手动粘贴对话（识别失败时使用，每行以“我：”或“对方：”开头）</summary>
+      <textarea id="manualConv" rows="6"></textarea>
+    </details>
+    <div id="convView" class="conv"></div>
+    <button id="btnGenerate" class="primary">生成回复</button>
+    <div id="used" class="meta"></div>
+    <div id="candidates"></div>
+    <div id="memorySuggest"></div>
+    <p class="hint">AI 只生成草稿。填入输入框后请自行检查，并手动点击发送。</p>
+  </section>
+
+  <section id="greet" class="tab">
+    <div class="row">
+      <button id="btnReadJob">读取当前职位</button>
+      <span id="greetStatus" role="status" aria-live="polite"></span>
+    </div>
+    <label>职位描述（可在职位详情页自动读取，也可手动粘贴）
+      <textarea id="jobDesc" rows="7" placeholder="在 BOSS 直聘职位详情页打开侧边栏，点击“读取当前职位”；或直接粘贴 JD"></textarea>
+    </label>
+    <div class="row">
+      <button id="btnSaveJob" type="button">保存为当前岗位</button>
+      <button id="btnClearJob" type="button" class="danger" hidden>清除当前岗位</button>
+    </div>
+    <div id="savedJobInfo" class="meta"></div>
+    <label>想突出的点（可选）
+      <input id="greetHighlight" placeholder="如：强调数据分析项目经验、可尽快到岗">
+    </label>
+    <label>打招呼模板（AI 按所选结构生成；也可手动套用）
+      <select id="greetTemplate"></select>
+    </label>
+    <div id="greetTemplateInfo" class="meta"></div>
+    <details>
+      <summary>查看模板结构、话术骨架与示例</summary>
+      <div id="greetTemplateDetail" class="card"></div>
+    </details>
+    <div class="row">
+      <button type="button" id="btnApplyTemplate">套用骨架到草稿</button>
+      <button type="button" id="btnCopyTemplateExample">复制示例</button>
+    </div>
+    <label>模板草稿（手动修改，不经过 AI）
+      <textarea id="greetDraft" rows="4" placeholder="选择模板后点“套用骨架到草稿”，把【】换成你的真实信息；写好后可复制或填入输入框"></textarea>
+    </label>
+    <div class="row">
+      <button type="button" id="btnCopyDraft">复制草稿</button>
+      <button type="button" id="btnInsertDraft" class="primary">填入输入框</button>
+    </div>
+    <button id="btnGreet" class="primary">生成打招呼语</button>
+    <div id="greetUsed" class="meta"></div>
+    <div id="greetCandidates"></div>
+    <p class="hint">模板雷区：别只发“您好，在吗？”，别写一大段小作文，同一句话别群发所有岗位，岗位名照抄 JD 原文。AI 只生成草稿，在职位详情页点“立即沟通”后可复制到聊天框；在聊天页可点“填入输入框”，检查后自行发送。保存为当前岗位后，在“对话”页生成回复会自动带入该岗位描述。</p>
+  </section>
+
+  <section id="memory" class="tab">
+    <div class="row">
+      <input id="memSearch" placeholder="搜索内容或标签">
+      <select id="memFilter">
+        <option value="">全部</option>
+        <option value="skill">技能</option>
+        <option value="experience">经历</option>
+        <option value="preference">偏好</option>
+        <option value="style">风格</option>
+        <option value="fact">琐事</option>
+        <option value="other">其他</option>
+      </select>
+    </div>
+    <div id="memCount" class="meta"></div>
+    <div id="memStatus" class="meta" role="status" aria-live="polite"></div>
+    <form id="memForm" class="card">
+      <div class="row">
+        <select id="memCategory">
+          <option value="skill">技能</option>
+          <option value="experience">经历</option>
+          <option value="preference">偏好</option>
+          <option value="style">风格</option>
+          <option value="fact">琐事</option>
+          <option value="other">其他</option>
+        </select>
+        <select id="memPriority">
+          <option value="core">核心（每次带入）</option>
+          <option value="normal" selected>普通（相关时带入）</option>
+          <option value="low">低（强相关才带入）</option>
+        </select>
+      </div>
+      <input id="memContent" placeholder="一句话描述，最多 80 字" maxlength="80" required>
+      <input id="memTags" placeholder="标签，用顿号或逗号分隔，如 Python、杭州">
+      <div class="row">
+        <button type="submit" id="memSaveBtn" class="primary">保存</button>
+        <button type="button" id="memCancel" hidden>取消编辑</button>
+      </div>
+    </form>
+    <div id="memList"></div>
+    <div class="row">
+      <button id="btnExport">导出 JSON</button>
+      <label class="file-btn">导入 JSON<input type="file" id="importFile" accept="application/json" hidden></label>
+    </div>
+  </section>
+
+  <section id="settings" class="tab">
+    <label>API Key<input id="s_apiKey" type="password" autocomplete="off"></label>
+    <label>Base URL<input id="s_baseUrl"></label>
+    <label>模型名<input id="s_model" list="modelList"></label>
+    <datalist id="modelList">
+      <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash（默认，推荐）</option>
+      <option value="deepseek-v4.1-flash-fast">DeepSeek V4.1 Flash Fast</option>
+      <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
+      <option value="kimi-k3.2-flash">Kimi K3.2 Flash</option>
+      <option value="kimi-k3.1-pro">Kimi K3.1 Pro</option>
+      <option value="kimi-k3">Kimi K3</option>
+      <option value="glm-5.4">GLM-5.4</option>
+      <option value="glm-5.3-flash">GLM-5.3-Flash</option>
+      <option value="glm-5.3">GLM-5.3</option>
+      <option value="qwen3.8-max">Qwen3.8 Max</option>
+      <option value="qwen3.8-flash">Qwen3.8 Flash</option>
+      <option value="qwen3.7-plus">Qwen3.7 Plus</option>
+      <option value="minimax-m4">MiniMax M4</option>
+      <option value="minimax-m3.1-flash">MiniMax M3.1 Flash</option>
+      <option value="minimax-m3">MiniMax-M3</option>
+      <option value="mimo-v2.6-flash">MiMo-V2.6-Flash</option>
+      <option value="mimo-v2.6-pro">MiMo-V2.6-Pro</option>
+      <option value="hy4-flash">Hy4.1 flash</option>
+      <option value="claude-haiku-5-5">Claude Haiku 5.5</option>
+      <option value="gpt-6-luna">GPT-6 Luna</option>
+      <option value="gpt-5.6-luna">GPT-5.6 Luna</option>
+      <option value="grok-4.7">Grok 4.7</option>
+      <option value="muse-ember-1.1">Muse Ember 1.1</option>
+    </datalist>
+    <div class="meta">
+      默认使用 <b>OpenCode Go</b>：Base URL 为 <code>https://opencode.ai/inference/go/openai/v1</code>，
+      模型名从上方列表选择（点模型名输入框可展开），API Key 填 OpenCode 控制台的个人 API Key（需有 Go 订阅）。
+      模型列表来自 https://opencode.ai/inference/go/v1/models ，可能随官方调整。
+      除本机地址外 Base URL 必须使用 https；切换到其他厂商域名时，保存或测试连接会请求该域名的访问权限。
+    </div>
+    <div class="row">
+      <button type="button" id="btnOpenCodeDefaults">填入 OpenCode 默认配置</button>
+    </div>
+    <div class="row">
+      <label>温度<input id="s_temperature" type="number" step="0.1" min="0" max="2"></label>
+      <label>单条最大字数<input id="s_maxChars" type="number" min="20" max="200"></label>
+    </div>
+    <label class="check"><input id="s_redact" type="checkbox"> 发送前脱敏（手机号 / 身份证 / 邮箱）</label>
+    <label>个人资料（求职者本人信息，会发送给模型）<textarea id="s_profile" rows="5" placeholder="如：3 年电商运营经验，熟悉 Excel 与 SQL，期望杭州，可 2 周内到岗"></textarea></label>
+    <label>风格样本（3~5 条你真实发过的回复，每行一条）<textarea id="s_styleSamples" rows="4"></textarea></label>
+    <label>禁止话题<input id="s_bannedTopics"></label>
+    <div class="row">
+      <button type="button" id="btnSaveSettings" class="primary">保存设置</button>
+      <button type="button" id="btnTestConnection">测试连接</button>
+      <button type="button" id="btnClearMem" class="danger">清空全部记忆</button>
+    </div>
+    <div id="settingsStatus" class="meta" role="status" aria-live="polite"></div>
+    <p class="hint">隐私说明：个人资料、记忆和对话内容会发送给你所选的模型厂商。记忆和设置仅保存在本机，不会上传到其他服务器。请勿填写身份证号、银行卡等敏感信息。</p>
+  </section>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>
