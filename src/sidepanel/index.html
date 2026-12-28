@@ -9,9 +9,18 @@
   <nav class="tabs">
     <button data-tab="chat" class="active">对话</button>
     <button data-tab="greet">打招呼</button>
+    <button data-tab="company">公司分析</button>
     <button data-tab="memory">记忆</button>
     <button data-tab="settings">设置</button>
   </nav>
+
+  <details class="shortcuts">
+    <summary>键盘快捷键</summary>
+    <div class="meta">
+      <b>侧边栏内：</b>Alt+1~5 切换页签；Ctrl+Enter 执行当前页签主操作（生成回复 / 生成打招呼语 / 分析公司 / 保存记忆 / 保存设置）；Ctrl+Shift+Enter 读取当前页签内容（读取对话 / 读取职位 / 读取公司）；Ctrl+S 在设置页保存设置、在记忆页保存记忆。<br>
+      <b>浏览器级：</b>Alt+Shift+B 打开侧边栏；Alt+Shift+G 执行侧边栏当前页签主操作；Alt+Shift+R 读取侧边栏当前页签内容。可在 <code>edge://extensions/shortcuts</code> 修改。
+    </div>
+  </details>
 
   <section id="chat" class="tab active">
     <div class="row">
@@ -73,6 +82,23 @@
     <div id="greetUsed" class="meta"></div>
     <div id="greetCandidates"></div>
     <p class="hint">模板雷区：别只发“您好，在吗？”，别写一大段小作文，同一句话别群发所有岗位，岗位名照抄 JD 原文。AI 只生成草稿，在职位详情页点“立即沟通”后可复制到聊天框；在聊天页可点“填入输入框”，检查后自行发送。保存为当前岗位后，在“对话”页生成回复会自动带入该岗位描述。</p>
+  </section>
+
+  <section id="company" class="tab">
+    <div class="row">
+      <button id="btnReadCompany">读取当前公司</button>
+      <span id="companyStatus" role="status" aria-live="polite"></span>
+    </div>
+    <label>公司资料（在职位详情页 / 聊天页 / 公司主页读取，也可手动粘贴；可修改）
+      <textarea id="companyInfo" rows="9" placeholder="点击“读取当前公司”，或在 BOSS 公司主页 / 职位页复制公司介绍、行业、规模、融资阶段等粘贴到这里"></textarea>
+    </label>
+    <div id="companyMeta" class="meta"></div>
+    <label>参考岗位描述（可选，默认自动带入“当前岗位”或“打招呼”页的 JD）
+      <textarea id="companyJobText" rows="3" placeholder="可留空；也可以粘贴你想对比的岗位 JD"></textarea>
+    </label>
+    <button id="btnAnalyzeCompany" class="primary">分析这家公司</button>
+    <div id="companyResult"></div>
+    <p class="hint">AI 只根据读取到的页面资料、你填写的公司信息和模型已有知识分析，可能过时或出错；融资、诉讼、经营异常、劳动纠纷等重要信息请到国家企业信用信息公示系统、中国裁判文书网、公司官网等官方渠道核实。分析结果只保存在当前侧边栏，不会发送给招聘方。</p>
   </section>
 
   <section id="memory" class="tab">
@@ -172,7 +198,7 @@
       <button type="button" id="btnClearMem" class="danger">清空全部记忆</button>
     </div>
     <div id="settingsStatus" class="meta" role="status" aria-live="polite"></div>
-    <p class="hint">隐私说明：个人资料、记忆和对话内容会发送给你所选的模型厂商。记忆和设置仅保存在本机，不会上传到其他服务器。请勿填写身份证号、银行卡等敏感信息。</p>
+    <p class="hint">隐私说明：个人资料、记忆、对话内容、职位描述和公司资料会发送给你所选的模型厂商。记忆和设置仅保存在本机，不会上传到其他服务器。请勿填写身份证号、银行卡等敏感信息。</p>
   </section>
 
   <script type="module" src="sidepanel.js"></script>

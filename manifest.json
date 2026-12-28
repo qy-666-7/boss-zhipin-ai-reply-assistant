@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "BOSS 回复助手（个人版）",
-  "version": "0.6.0",
-  "description": "读取当前 BOSS 直聘对话与职位描述，结合本地记忆生成回复草稿和打招呼语。仅填入输入框，由你自行发送。",
+  "version": "0.8.1",
+  "description": "读取当前 BOSS 直聘对话、职位描述与公司资料，结合本地记忆生成回复草稿、打招呼语和公司分析。仅做草稿，由你自行发送。",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon16.png",
@@ -33,6 +33,25 @@
   },
   "side_panel": {
     "default_path": "src/sidepanel/index.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      }
+    },
+    "run-primary": {
+      "suggested_key": {
+        "default": "Alt+Shift+G"
+      },
+      "description": "当前页签主操作：生成回复 / 生成打招呼语 / 分析公司 / 保存记忆或设置"
+    },
+    "run-read": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
+      "description": "读取当前页签内容：对话 / 职位 / 公司"
+    }
   },
   "background": {
     "service_worker": "src/background/index.js",

@@ -19,16 +19,35 @@ import { GREET_TEMPLATES, DEFAULT_GREET_TEMPLATE_ID, getGreetTemplate } from '..
 import { hasSensitive } from '../shared/pii.js';
 
 const $ = (sel) => document.querySelector(sel);
-const state = { conversation: [], candidates: [], suggestions: [], editingId: null, savedJob: null, jobMeta: null, sessionId: '' };
+const state = {
+  conversation: [],
+  candidates: [],
+  suggestions: [],
+  editingId: null,
+  savedJob: null,
+  jobMeta: null,
+  sessionId: '',
+  company: null,
+  companyAnalysis: null,
+  companyJobAuto: true,
+};
 const SETTING_FIELDS = ['apiKey', 'baseUrl', 'model', 'temperature', 'maxChars', 'profile', 'styleSamples', 'bannedTopics'];
+const TAB_ORDER = ['chat', 'greet', 'company', 'memory', 'settings'];
+let appReady = false;
+const commandQueue = [];
 
 document.querySelectorAll('.tabs button').forEach((btn) => btn.addEventListener('click', () => showTab(btn.dataset.tab)));
 
 function showTab(name) {
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((s) => s.classList.toggle('active', s.id === name));
+  if (name === 'company') syncCompanyJobText();
   if (name === 'memory') renderMemories();
   if (name === 'settings') loadSettings();
+}
+
+function activeTabName() {
+  return document.querySelector('.tabs button.active')?.dataset.tab || 'chat';
 }
 
 function setStatus(msg, isErr = false) {
@@ -385,6 +404,199 @@ async function generateGreeting() {
   }
 }
 
+function setCompanyStatus(msg, isErr = false) {
+  const el = $('#companyStatus');
+  el.textContent = msg;
+  el.className = isErr ? 'err' : 'ok';
+}
+
+function suggestedJobText() {
+  return (state.savedJob?.text || $('#jobDesc').value || '').trim();
+}
+
+// 用户没手动改过“参考岗位描述”时，自动跟随当前岗位 / 打招呼页的 JD
+function syncCompanyJobText() {
+  if (!state.companyJobAuto) return;
+  $('#companyJobText').value = suggestedJobText();
+}
+
+async function readCompany() {
+  const btn = $('#btnReadCompany');
+  btn.disabled = true;
+  setCompanyStatus('读取中…');
+  try {
+    const tab = await activeTab();
+    if (!tab?.url?.startsWith('https://www.zhipin.com/')) {
+      setCompanyStatus('请先打开 BOSS 直聘职位详情页、聊天页或公司主页', true);
+      return;
+    }
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'readCompany' });
+    const raw = String(res?.raw || '').trim();
+    if (!res?.ok || !raw) {
+      setCompanyStatus('未识别到公司信息，请手动粘贴公司介绍', true);
+      return;
+    }
+    state.company = { name: res.name || '', url: res.url || '' };
+    $('#companyInfo').value = raw;
+    const meta = [];
+    if (res.name) meta.push(`公司：${res.name}`);
+    if (res.url) meta.push(`来源：${res.url}`);
+    $('#companyMeta').textContent = meta.join(' ｜ ');
+    syncCompanyJobText();
+    setCompanyStatus(`已读取公司信息${res.name ? '：' + res.name : ''}，可修改后点“分析这家公司”`);
+  } catch (e) {
+    setCompanyStatus('读取失败：请刷新 BOSS 页面后重试', true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function riskMeta(level) {
+  if (level === 'low') return { label: '风险较低', cls: 'risk-low' };
+  if (level === 'medium') return { label: '需留意风险', cls: 'risk-medium' };
+  if (level === 'high') return { label: '风险较高', cls: 'risk-high' };
+  return null;
+}
+
+function analysisRow(label, value) {
+  if (!value) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'tpl-block';
+  const title = document.createElement('b');
+  title.textContent = label;
+  const body = document.createElement('div');
+  body.textContent = value;
+  wrap.append(title, body);
+  return wrap;
+}
+
+function analysisListCard(title, items) {
+  if (!Array.isArray(items) || !items.length) return null;
+  const card = document.createElement('div');
+  card.className = 'card';
+  const head = document.createElement('div');
+  head.className = 'card-title';
+  head.textContent = title;
+  const ul = document.createElement('ul');
+  ul.className = 'analysis-list';
+  items.forEach((t) => {
+    const li = document.createElement('li');
+    li.textContent = t;
+    ul.append(li);
+  });
+  card.append(head, ul);
+  return card;
+}
+
+function companyAnalysisToText(a) {
+  const lines = [];
+  const risk = riskMeta(a.riskLevel);
+  if (risk) lines.push(`风险等级：${risk.label}${a.riskNote ? '（' + a.riskNote + '）' : ''}`);
+  else if (a.riskNote) lines.push(`风险提示：${a.riskNote}`);
+  if (a.summary) lines.push(`公司概况：${a.summary}`);
+  if (a.business) lines.push(`主营业务：${a.business}`);
+  if (a.match) lines.push(`与我的匹配点：${a.match}`);
+  if (a.pros?.length) lines.push(`优势：\n${a.pros.map((x) => `- ${x}`).join('\n')}`);
+  if (a.risks?.length) lines.push(`风险 / 疑点：\n${a.risks.map((x) => `- ${x}`).join('\n')}`);
+  if (a.verify?.length) lines.push(`建议核实：\n${a.verify.map((x) => `- ${x}`).join('\n')}`);
+  if (a.questions?.length) lines.push(`可以问的问题：\n${a.questions.map((x) => `- ${x}`).join('\n')}`);
+  if (a.advice) lines.push(`建议：${a.advice}`);
+  return lines.join('\n');
+}
+
+function renderCompanyAnalysis(a, usedMemories = []) {
+  const box = $('#companyResult');
+  box.innerHTML = '';
+  if (!a) return;
+
+  const overview = document.createElement('div');
+  overview.className = 'card';
+  const head = document.createElement('div');
+  head.className = 'result-head';
+  const title = document.createElement('span');
+  title.className = 'card-title';
+  title.textContent = '公司分析结果';
+  head.append(title);
+  const risk = riskMeta(a.riskLevel);
+  if (risk) {
+    const badge = document.createElement('span');
+    badge.className = `risk-badge ${risk.cls}`;
+    badge.textContent = risk.label;
+    head.append(badge);
+  }
+  overview.append(head);
+  [
+    analysisRow('风险判断', a.riskNote),
+    analysisRow('公司概况', a.summary),
+    analysisRow('主营业务', a.business),
+    analysisRow('与你的匹配点', a.match),
+    analysisRow('建议', a.advice),
+  ]
+    .filter(Boolean)
+    .forEach((n) => overview.append(n));
+  box.append(overview);
+
+  [
+    analysisListCard('优势', a.pros),
+    analysisListCard('风险 / 疑点', a.risks),
+    analysisListCard('建议核实（官方渠道）', a.verify),
+    analysisListCard('面试 / 沟通时可以问', a.questions),
+  ]
+    .filter(Boolean)
+    .forEach((n) => box.append(n));
+
+  if (usedMemories?.length) {
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = `本次带入的记忆：${usedMemories.map((m) => m.content).join('；')}`;
+    box.append(meta);
+  }
+
+  const bar = document.createElement('div');
+  bar.className = 'row';
+  bar.append(
+    button('复制分析结果', async () => {
+      try {
+        await navigator.clipboard.writeText(companyAnalysisToText(a));
+        setCompanyStatus('已复制分析结果');
+      } catch {
+        setCompanyStatus('复制失败，请手动选择复制', true);
+      }
+    })
+  );
+  box.append(bar);
+}
+
+async function analyzeCompany() {
+  const raw = $('#companyInfo').value.trim();
+  if (!raw) {
+    setCompanyStatus('请先读取或粘贴公司资料', true);
+    return;
+  }
+  const btn = $('#btnAnalyzeCompany');
+  btn.disabled = true;
+  setCompanyStatus('分析中…（约需 10~30 秒）');
+  try {
+    const settings = await getSettings();
+    if (!settings.apiKey) throw new Error('请先在“设置”中填写 API Key');
+    await ensureHostPermission(settings.baseUrl);
+    const res = await chrome.runtime.sendMessage({
+      type: 'analyzeCompany',
+      company: { name: state.company?.name || '', raw, url: state.company?.url || '' },
+      jobText: $('#companyJobText').value.trim(),
+      sessionId: await getSessionId(),
+    });
+    if (!res?.ok) throw new Error(res?.error || '分析失败');
+    state.companyAnalysis = res.analysis;
+    renderCompanyAnalysis(res.analysis, res.usedMemories);
+    setCompanyStatus('分析完成，仅供参考；关键信息请到官方渠道核实');
+  } catch (e) {
+    setCompanyStatus(e?.message || String(e), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function renderSuggestions() {
   const box = $('#memorySuggest');
   box.innerHTML = '';
@@ -484,6 +696,16 @@ function resetMemForm() {
   $('#memSaveBtn').textContent = '保存';
 }
 
+function saveMemoryFromForm() {
+  const content = $('#memContent').value.trim();
+  if (!content) {
+    setMemStatus('请先填写记忆内容', true);
+    $('#memContent').focus();
+    return;
+  }
+  $('#memForm').requestSubmit();
+}
+
 $('#memCancel').addEventListener('click', resetMemForm);
 
 $('#memForm').addEventListener('submit', async (e) => {
@@ -566,7 +788,11 @@ function setSettingsStatus(msg, isErr = false) {
   el.className = isErr ? 'err' : 'ok';
 }
 
-$('#btnSaveSettings').addEventListener('click', async () => {
+let settingsSaving = false;
+
+async function saveSettingsFromForm() {
+  if (settingsSaving) return;
+  settingsSaving = true;
   try {
     const checked = validateBaseUrl($('#s_baseUrl').value);
     if (!checked.ok) throw new Error(checked.error);
@@ -585,8 +811,12 @@ $('#btnSaveSettings').addEventListener('click', async () => {
     setSettingsStatus('设置已保存');
   } catch (e) {
     setSettingsStatus(e?.message || String(e), true);
+  } finally {
+    settingsSaving = false;
   }
-});
+}
+
+$('#btnSaveSettings').addEventListener('click', saveSettingsFromForm);
 
 $('#btnTestConnection').addEventListener('click', async () => {
   const btn = $('#btnTestConnection');
@@ -629,6 +859,11 @@ $('#btnGenerate').addEventListener('click', generate);
 $('#manualConv').addEventListener('input', renderConv);
 $('#btnReadJob').addEventListener('click', readJob);
 $('#btnGreet').addEventListener('click', generateGreeting);
+$('#btnReadCompany').addEventListener('click', readCompany);
+$('#btnAnalyzeCompany').addEventListener('click', analyzeCompany);
+$('#companyJobText').addEventListener('input', () => {
+  state.companyJobAuto = false;
+});
 
 $('#btnApplyTemplate').addEventListener('click', () => {
   const t = getGreetTemplate($('#greetTemplate').value);
@@ -703,9 +938,90 @@ $('#jobDesc').addEventListener('input', () => {
 
 $('#jobText').addEventListener('input', renderSavedJob);
 
+function runTabAction(tab, isRead) {
+  if (tab === 'chat') {
+    if (isRead) readConversation();
+    else if (!$('#btnGenerate').disabled) generate();
+  } else if (tab === 'greet') {
+    if (isRead) {
+      if (!$('#btnReadJob').disabled) readJob();
+    } else if (!$('#btnGreet').disabled) generateGreeting();
+  } else if (tab === 'company') {
+    if (isRead) {
+      if (!$('#btnReadCompany').disabled) readCompany();
+    } else if (!$('#btnAnalyzeCompany').disabled) analyzeCompany();
+  } else if (!isRead) {
+    if (tab === 'memory') saveMemoryFromForm();
+    else if (tab === 'settings') saveSettingsFromForm();
+  }
+}
+
+function dispatchCommand(action) {
+  if (action !== 'primary' && action !== 'read') return;
+  if (!appReady) {
+    commandQueue.push(action);
+    return;
+  }
+  runTabAction(activeTabName(), action === 'read');
+}
+
+async function consumePendingSidepanelCommand() {
+  try {
+    const { pendingSidepanelCommand: pending } = await chrome.storage.session.get('pendingSidepanelCommand');
+    if (!pending) return;
+    await chrome.storage.session.remove('pendingSidepanelCommand');
+    const action = typeof pending === 'string' ? pending : pending.action;
+    const at = typeof pending === 'object' ? Number(pending.at) || 0 : Date.now();
+    if (Date.now() - at > 15000) return;
+    dispatchCommand(action);
+  } catch {}
+}
+
+// 侧边栏聚焦时的快捷键
+document.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  const mod = e.ctrlKey || e.metaKey;
+  const tab = activeTabName();
+
+  const digit = /^Digit([1-5])$/.exec(e.code || '');
+  if (digit && e.altKey && !mod && !e.shiftKey) {
+    e.preventDefault();
+    showTab(TAB_ORDER[Number(digit[1]) - 1]);
+    return;
+  }
+
+  if (mod && !e.altKey && e.key === 'Enter') {
+    if (e.repeat) {
+      e.preventDefault();
+      return;
+    }
+    const editingResult =
+      e.target instanceof Element &&
+      e.target.closest('#candidates, #greetCandidates, #greetDraft, #companyResult, #memorySuggest');
+    if (editingResult) return;
+    e.preventDefault();
+    runTabAction(tab, e.shiftKey);
+    return;
+  }
+
+  if (mod && !e.altKey && !e.shiftKey && !e.repeat && (e.code === 'KeyS' || String(e.key).toLowerCase() === 's')) {
+    e.preventDefault();
+    if (tab === 'settings') saveSettingsFromForm();
+    else if (tab === 'memory') saveMemoryFromForm();
+  }
+});
+
+// 后台 commands.onCommand 转发来的命令（侧边栏未聚焦时也可执行）
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === 'sidepanel-command') dispatchCommand(msg.action);
+});
+
 (async () => {
   initGreetTemplates();
   await loadSettings();
   await loadSavedJob();
   await readConversation();
+  appReady = true;
+  await consumePendingSidepanelCommand();
+  while (commandQueue.length) dispatchCommand(commandQueue.shift());
 })();

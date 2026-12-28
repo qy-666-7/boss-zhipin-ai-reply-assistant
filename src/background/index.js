@@ -1,14 +1,45 @@
 import { getSettings, getMemories, sanitizeSettings, validateBaseUrl } from '../shared/storage.js';
 import { selectMemories } from '../shared/memory.js';
-import { buildMessages, buildGreetingMessages } from '../shared/prompt.js';
+import { buildMessages, buildGreetingMessages, buildCompanyMessages } from '../shared/prompt.js';
 import { getGreetTemplate } from '../shared/greetTemplates.js';
 import { redact } from '../shared/pii.js';
+import { extractJsonValues } from '../shared/json.js';
 
 const REQUEST_TIMEOUT_MS = 45000;
 const RETRY_DELAY_MS = 700;
 
 if (chrome.sidePanel?.setPanelBehavior) {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+}
+
+if (chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener(async (command, tab) => {
+    if (command !== 'run-primary' && command !== 'run-read') return;
+    const action = command === 'run-primary' ? 'primary' : 'read';
+    try {
+      // 侧边栏已打开：直接让当前激活页签执行
+      await chrome.runtime.sendMessage({ type: 'sidepanel-command', action });
+      return;
+    } catch {}
+    // 侧边栏未打开：暂存命令，尝试打开后再执行（需浏览器允许由命令触发打开）
+    try {
+      await chrome.storage.session.set({ pendingSidepanelCommand: { action, at: Date.now() } });
+      let winId = tab?.windowId;
+      if (winId == null) {
+        const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+        winId = active?.windowId;
+      }
+      let opened = false;
+      if (winId != null && chrome.sidePanel?.open) {
+        try {
+          await chrome.sidePanel.open({ windowId: winId });
+          opened = true;
+        } catch {}
+      }
+      // 打开失败时清理暂存，避免之后手动打开侧边栏时突然执行旧命令
+      if (!opened) await chrome.storage.session.remove('pendingSidepanelCommand');
+    } catch {}
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -20,6 +51,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg?.type === 'greet') {
     handleGreet(msg)
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: e?.message || String(e) }));
+    return true;
+  }
+  if (msg?.type === 'analyzeCompany') {
+    handleAnalyzeCompany(msg)
       .then(sendResponse)
       .catch((e) => sendResponse({ ok: false, error: e?.message || String(e) }));
     return true;
@@ -64,16 +101,52 @@ async function handleGreet({ jobText = '', highlight = '', sessionId = '', templ
     messages = messages.map((m) => ({ ...m, content: redact(m.content) }));
   }
 
-  const raw = await callLLM(settings, messages, sessionId, { maxTokens: 900 });
-  const parsed = parseJSON(raw);
-  const candidates = normalizeCandidates(parsed.candidates);
-  if (!candidates.length) return { ok: false, error: '模型返回格式异常，请重试' };
+  const payload = await requestJson(settings, messages, sessionId, {
+    maxTokens: 1200,
+    pick: pickCandidatePayload,
+  });
 
   return {
     ok: true,
-    candidates,
+    candidates: payload.candidates,
     usedMemories: picked.map((m) => ({ id: m.id, content: m.content })),
     templateName: template && template.id !== 'auto' ? template.name : '',
+  };
+}
+
+async function handleAnalyzeCompany({ company = {}, jobText = '', sessionId = '' } = {}) {
+  const raw = String(company?.raw || '').trim();
+  if (!raw) return { ok: false, error: '请先读取或粘贴公司资料' };
+
+  const settings = await getSettings();
+  if (!settings.apiKey) return { ok: false, error: '请先在“设置”中填写 API Key' };
+
+  const name = String(company?.name || '').trim().slice(0, 100);
+  const url = String(company?.url || '').trim().slice(0, 300);
+  const job = String(jobText || '').trim().slice(0, 4000);
+
+  const memories = await getMemories();
+  const { picked } = selectMemories(memories, { contextText: [name, raw, job, '公司分析'].join('\n') });
+
+  let messages = buildCompanyMessages({
+    settings,
+    memories: picked,
+    company: { name, raw: raw.slice(0, 8000), url },
+    jobText: job,
+  });
+  if (settings.redact) {
+    messages = messages.map((m) => ({ ...m, content: redact(m.content) }));
+  }
+
+  const analysis = await requestJson(settings, messages, sessionId, {
+    maxTokens: 2400,
+    pick: pickCompanyPayload,
+  });
+
+  return {
+    ok: true,
+    analysis,
+    usedMemories: picked.map((m) => ({ id: m.id, content: m.content })),
   };
 }
 
@@ -102,15 +175,15 @@ async function handleGenerate({ conversation, jobText = '', sessionId = '' } = {
     messages = messages.map((m) => ({ ...m, content: redact(m.content) }));
   }
 
-  const raw = await callLLM(settings, messages, sessionId, { maxTokens: 1200 });
-  const parsed = parseJSON(raw);
-  const candidates = normalizeCandidates(parsed.candidates);
-  if (!candidates.length) return { ok: false, error: '模型返回格式异常，请重试' };
+  const payload = await requestJson(settings, messages, sessionId, {
+    maxTokens: 1600,
+    pick: pickCandidatePayload,
+  });
 
   return {
     ok: true,
-    candidates,
-    memorySuggestions: normalizeSuggestions(parsed.memorySuggestions),
+    candidates: payload.candidates,
+    memorySuggestions: payload.memorySuggestions,
     usedMemories: picked.map((m) => ({ id: m.id, content: m.content })),
   };
 }
@@ -139,17 +212,19 @@ async function readErrorDetail(resp) {
 }
 
 function extractMessageContent(data) {
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
+  const choice = data?.choices?.[0];
+  const content = choice?.message?.content;
+  let text = '';
+  if (typeof content === 'string') text = content;
+  else if (Array.isArray(content)) {
+    text = content
       .map((part) => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
       .join('');
   }
-  return '';
+  return { content: text, finishReason: String(choice?.finish_reason || '') };
 }
 
-async function callLLM(settings, messages, sessionId = '', { maxTokens = 1200, temperature } = {}) {
+async function callLLM(settings, messages, sessionId = '', { maxTokens = 1600, temperature } = {}) {
   const checked = validateBaseUrl(settings.baseUrl);
   if (!checked.ok) throw fatal(`Base URL 配置有误：${checked.error}`);
   const baseUrl = checked.url;
@@ -222,14 +297,19 @@ async function callLLM(settings, messages, sessionId = '', { maxTokens = 1200, t
         lastError = new Error('模型返回的不是有效 JSON，请重试');
         continue;
       }
-      const content = extractMessageContent(data);
+      const { content, finishReason } = extractMessageContent(data);
       if (!content.trim()) {
-        lastError = new Error('模型返回了空内容，请重试');
+        lastError = new Error(finishReason === 'length' ? '模型输出被截断（达到 max_tokens 上限），请重试' : '模型返回了空内容，请重试');
         continue;
+      }
+      if (finishReason === 'length') {
+        const err = new Error('模型输出被截断（达到 max_tokens 上限），请重试');
+        err.truncated = true;
+        throw err;
       }
       return content;
     } catch (e) {
-      if (e?.fatal) throw e;
+      if (e?.fatal || e?.truncated) throw e;
       lastError = e instanceof Error ? e : new Error(String(e));
     } finally {
       clearTimeout(timer);
@@ -238,65 +318,129 @@ async function callLLM(settings, messages, sessionId = '', { maxTokens = 1200, t
   throw lastError;
 }
 
-function extractJsonObjects(text) {
-  const out = [];
-  const sources = [String(text || '')];
-  for (const m of String(text || '').matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
-    sources.push(m[1]);
-  }
-  for (const src of sources) {
-    const s = String(src || '');
-    const start = s.indexOf('{');
-    if (start < 0) continue;
-    let depth = 0;
-    let inStr = false;
-    let esc = false;
-    for (let i = start; i < s.length; i++) {
-      const ch = s[i];
-      if (inStr) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === '"') inStr = false;
-        continue;
-      }
-      if (ch === '"') {
-        inStr = true;
-        continue;
-      }
-      if (ch === '{') depth++;
-      else if (ch === '}') {
-        depth--;
-        if (depth === 0) {
-          out.push(s.slice(start, i + 1));
-          break;
-        }
-      }
-    }
-  }
-  return out;
+function formatReason(reason) {
+  return `模型返回格式异常（${reason}），已自动重试仍失败，请再点一次或把温度调低`;
 }
 
-function parseJSON(text) {
-  for (const candidate of extractJsonObjects(text)) {
+// 调用模型并容错解析 JSON：输出被截断时自动加倍 max_tokens 重试一次；
+// 解析失败或缺少必要字段时自动重新请求一次。最终仍失败才报错。
+async function requestJson(settings, messages, sessionId, { maxTokens = 1600, temperature, pick }) {
+  let tokens = maxTokens;
+  let lastReason = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retryNote =
+      attempt > 0
+        ? {
+            role: 'user',
+            content: `【系统重试】上一次输出无法按要求解析（${lastReason || '格式异常'}）。请重新输出，只输出一个严格合法的 JSON 对象：不要 markdown 代码围栏或解释文字；字符串内部不要出现未转义的英文双引号（引用请改用「」或“”），不要有裸换行、注释或尾随逗号；字段名和结构必须与要求一致${
+              lastReason === '输出过长被截断' ? '；内容尽量简洁，避免超出长度限制' : ''
+            }。`,
+          }
+        : null;
+    let requestMessages = messages;
+    if (retryNote && messages.length) {
+      // 并入最后一条消息而不是追加一条 user 消息，兼容要求角色交替的聊天模板
+      requestMessages = messages.slice();
+      const last = requestMessages[requestMessages.length - 1];
+      requestMessages[requestMessages.length - 1] = { ...last, content: `${last.content}\n\n${retryNote.content}` };
+    }
+    let raw;
     try {
-      const obj = JSON.parse(candidate);
-      if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
-    } catch {}
+      raw = await callLLM(settings, requestMessages, sessionId, { maxTokens: tokens, temperature });
+    } catch (e) {
+      if (e?.truncated) {
+        lastReason = '输出过长被截断';
+        if (attempt === 0 && tokens < 4096) {
+          tokens = Math.min(tokens * 2, 4096);
+          continue;
+        }
+        break;
+      }
+      throw e;
+    }
+
+    const values = extractJsonValues(raw);
+    if (values.length) {
+      const picked = pick(values);
+      if (picked?.ok) return picked.payload;
+      lastReason = picked?.reason || '返回的 JSON 缺少必要字段';
+    } else {
+      lastReason = '模型输出不是合法 JSON';
+    }
+    console.warn('[BOSS 助手] 模型返回无法解析为预期 JSON：', lastReason, '原始输出片段：', raw.slice(0, 800));
+    if (attempt === 0) await sleep(300);
   }
-  throw new Error('模型返回格式异常，请重试');
+  throw new Error(formatReason(lastReason));
+}
+
+function pickCandidatePayload(values) {
+  for (const value of values) {
+    const rawList = Array.isArray(value) ? value : value?.candidates;
+    const candidates = normalizeCandidates(rawList);
+    if (candidates.length) {
+      const memorySuggestions =
+        value && typeof value === 'object' && !Array.isArray(value) ? normalizeSuggestions(value.memorySuggestions) : [];
+      return { ok: true, payload: { candidates, memorySuggestions } };
+    }
+  }
+  return { ok: false, reason: values.length ? '返回内容缺少 candidates 数组或候选为空' : '模型输出不是合法 JSON' };
+}
+
+function pickCompanyPayload(values) {
+  for (const value of values) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const root = value.analysis && typeof value.analysis === 'object' && !Array.isArray(value.analysis) ? value.analysis : value;
+    const analysis = normalizeCompanyAnalysis(root);
+    if (analysis.summary || analysis.business || analysis.match || analysis.advice || analysis.pros.length || analysis.risks.length) {
+      return { ok: true, payload: analysis };
+    }
+  }
+  return { ok: false, reason: values.length ? '返回的 JSON 缺少公司分析字段' : '模型输出不是合法 JSON' };
 }
 
 function normalizeCandidates(value) {
   if (!Array.isArray(value)) return [];
   return value
-    .filter((c) => c && typeof c === 'object')
-    .map((c) => ({
-      label: String(c.label ?? '候选').trim().slice(0, 40) || '候选',
-      text: String(c.text ?? '').trim(),
-      note: String(c.note ?? '').trim().slice(0, 120),
-    }))
+    .filter((c) => c && (typeof c === 'string' || typeof c === 'object'))
+    .map((c) => {
+      if (typeof c === 'string') return { label: '候选', text: c.trim(), note: '' };
+      const rawText = c.text ?? c.content ?? c.reply ?? '';
+      return {
+        label: String(c.label ?? '候选').trim().slice(0, 40) || '候选',
+        text: String(rawText ?? '').trim(),
+        note: String(c.note ?? '').trim().slice(0, 120),
+      };
+    })
     .filter((c) => c.text)
     .slice(0, 3);
+}
+
+function normalizeStringList(value, maxItems, maxLen) {
+  const arr = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  return arr
+    .map((x) => (typeof x === 'string' ? x.trim() : ''))
+    .filter(Boolean)
+    .map((x) => x.slice(0, maxLen))
+    .slice(0, maxItems);
+}
+
+function normalizeCompanyAnalysis(value) {
+  const src = value && typeof value === 'object' ? value : {};
+  const levelMap = { low: 'low', medium: 'medium', high: 'high', 低: 'low', 中: 'medium', 高: 'high' };
+  const riskLevel = levelMap[String(src.riskLevel ?? '').trim().toLowerCase()] || '';
+  const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  return {
+    riskLevel,
+    riskNote: str(src.riskNote, 200),
+    summary: str(src.summary, 300),
+    business: str(src.business, 400),
+    match: str(src.match, 500),
+    pros: normalizeStringList(src.pros, 4, 200),
+    risks: normalizeStringList(src.risks, 4, 300),
+    verify: normalizeStringList(src.verify, 4, 300),
+    questions: normalizeStringList(src.questions, 5, 300),
+    advice: str(src.advice, 400),
+  };
 }
 
 function normalizeSuggestions(value) {

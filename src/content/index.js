@@ -64,6 +64,34 @@ const SEL = {
   jdHeadings: 'h1, h2, h3, h4, h5, div, p, span',
 };
 
+// 公司信息（职位详情页侧栏 / 聊天页公司卡片 / 公司主页 /gongsi/...）
+// 按优先级尝试，命中第一个有内容的容器就停；公司名和公司介绍都会随页面改版调整，读不到时让用户手动粘贴。
+const COMPANY = {
+  name: [
+    '.sider-company .company-info a[ka="job-detail-company_custompage"]',
+    '.sider-company .company-name',
+    '.sider-company .company-info a',
+    '.sider-company .name',
+    '.company-info-box .company-name',
+    '.company-info-box .name',
+    '.business-info-box .company-name',
+    '.business-info-box .name',
+    '.company-info .company-name',
+    '.company-info .name',
+    '.company-name',
+    '.job-detail-box .company-name',
+  ],
+  roots: [
+    '.sider-company',
+    '.company-info-box',
+    '.business-info-box',
+    '.company-detail',
+    '.company-content',
+    '.company-main',
+    '.company-intro',
+  ],
+};
+
 function isVisible(el) {
   if (!el || !el.isConnected) return false;
   const rect = el.getBoundingClientRect();
@@ -148,6 +176,69 @@ function extractSalary() {
 
 function extractCompany() {
   return pickText(SEL.jobCompany, { maxLen: 40, exclude: false });
+}
+
+function pickCompanyRoot() {
+  for (const sel of COMPANY.roots) {
+    let list;
+    try {
+      list = Array.from(document.querySelectorAll(sel));
+    } catch {
+      continue;
+    }
+    let best = null;
+    let bestLen = 0;
+    for (const el of list) {
+      if (!isVisible(el)) continue;
+      const len = cleanInline(el.innerText).length;
+      if (len >= 20 && len > bestLen) {
+        best = el;
+        bestLen = len;
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+// 兜底：找页面上 class 含 company / brand 的最大可见区块（排除聊天区和 JD 正文）
+function fallbackCompanyRoot() {
+  const list = Array.from(document.querySelectorAll('[class*="company"], [class*="brand"]'));
+  let best = null;
+  let bestLen = 0;
+  for (const el of list) {
+    if (!isVisible(el)) continue;
+    if (el.closest('.chat-conversation, .job-sec-text, .job-banner')) continue;
+    const len = cleanInline(el.innerText).length;
+    if (len >= 40 && len <= 8000 && len > bestLen) {
+      best = el;
+      bestLen = len;
+    }
+  }
+  if (best) return best;
+  return document.querySelector('main, #main, .main') || document.body;
+}
+
+// 读取当前页面上的公司信息（职位详情页 / 聊天页公司卡片 / 公司主页）
+function readCompany() {
+  const name = pickText(COMPANY.name, { maxLen: 60, exclude: false });
+  const root = pickCompanyRoot() || fallbackCompanyRoot();
+  let raw = root ? cleanBlock(root.innerText) : '';
+  raw = raw.slice(0, 6000);
+  if (name && !raw.includes(name)) raw = raw ? `${name}\n${raw}` : name;
+  const url = location.origin + location.pathname;
+  const pageType = location.pathname.startsWith('/gongsi/')
+    ? 'company'
+    : location.pathname.startsWith('/job_detail/')
+      ? 'job'
+      : 'other';
+  return {
+    ok: !!(name || raw.length >= 20),
+    name,
+    raw,
+    url,
+    pageType,
+  };
 }
 
 function extractJD() {
@@ -284,6 +375,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse(readConversation());
   } else if (msg.type === 'readJob') {
     sendResponse(readJob());
+  } else if (msg.type === 'readCompany') {
+    sendResponse(readCompany());
   } else if (msg.type === 'insertReply') {
     sendResponse(insertText(msg.text));
   }
