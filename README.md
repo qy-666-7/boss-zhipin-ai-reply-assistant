@@ -14,7 +14,7 @@ Edge / Chrome（Chromium 116+）浏览器扩展。读取当前 BOSS 直聘聊天
 
 ## 首次配置
 
-1. 切到“设置”，填写 **API Key**：填 OpenCode 控制台的个人 API Key（需要有效的 OpenCode Go 订阅；不要求是订阅人本人，订阅者的个人 Key 即可）
+1. 切到“设置”，填写 **API Key**：默认方案填 OpenCode 控制台的个人 API Key（需要有效的 OpenCode Go 订阅；不要求是订阅人本人，订阅者的个人 Key 即可）；使用其他厂商时填对应厂商的 Key。
 2. Base URL 与模型名默认已指向 **OpenCode Go**；如果被改过，可点“填入 OpenCode 默认配置”：
 
 | 项 | 值 |
@@ -22,15 +22,75 @@ Edge / Chrome（Chromium 116+）浏览器扩展。读取当前 BOSS 直聘聊天
 | Base URL | `https://opencode.ai/inference/go/openai/v1` |
 | 模型名 | `deepseek-v4.1-flash`（默认，推荐；点输入框可从列表里换 `kimi-k3.2-flash`、`glm-5.3-flash` 等） |
 
+3. 在“设置”中填写个人资料、风格样本（3~5 条你真实发过的消息）和禁止话题。
+4. 温度默认 `0.8`；填 `0` 可得到更稳定的输出（范围 0~2），单条最大字数范围 20~200。
+5. 点“测试连接”确认配置可用（会按当前表单里的 Base URL / API Key / 模型名发一条最小请求验证，不会自动保存设置），再点“保存设置”。
+
 - 可用模型列表以 `https://opencode.ai/inference/go/v1/models` 为准，会随官方调整；设置页的模型下拉列表是 2026-12 的快照。
 - 插件调用时会在 `opencode.ai` 的请求上自动附带 `x-opencode-session` 请求头（同一浏览器会话内稳定复用，用于路由与提示缓存），符合官方对客户端的要求。
-- 设置页有“测试连接”按钮：会先按当前表单里的 Base URL / API Key / 模型名发一条最小请求验证，不会自动保存设置。
-- Base URL 除 `localhost` / `127.0.0.1` 外必须使用 `https://`。
-- 常见报错：`401` = Key 无效；`403` = 没有 Go 订阅或该 Key 无权限；`400/404/422` = 模型名不对；`429` = 频率或额度受限；`Failed to fetch` / 网络错误 = Base URL 错误、域名未授权或网络/代理不可达。
-- 其他 OpenAI 兼容厂商（DeepSeek、Kimi、通义、智谱、火山）以及本机 `localhost` / `127.0.0.1` 的 OpenAI 兼容服务仍可在设置里手动改 Base URL；它们放在 `manifest.json` 的 `optional_host_permissions` 中，保存、测试连接或生成时浏览器会弹窗请求该域名的访问权限。其他自定义域名需要自行加入 `optional_host_permissions`。
-- 权限说明：只申请 `storage`、`sidePanel` 以及 `www.zhipin.com`、`opencode.ai` 两个站点权限，不再申请 `tabs`；其他厂商域名按需申请。
-3. 在“设置”中填写个人资料、风格样本（3~5 条你真实发过的消息）和禁止话题。
-4. 温度填 `0` 可得到更稳定的输出（0~2），单条最大字数范围 20~200。
+
+## 模型与接口兼容性（OpenAI 协议）
+
+本插件只使用 **OpenAI 兼容的 Chat Completions 协议**，不接入各厂商的原生协议。只要服务提供兼容的 `/chat/completions` 接口，就可以在“设置”里改 Base URL、API Key 和模型名来使用。
+
+### 协议细节
+
+- 请求地址：`{Base URL}/chat/completions`。Base URL 要填到版本前缀为止（如 `.../v1`、`.../api/v3`），**不要**把 `/chat/completions` 拼进去。
+- 鉴权方式：`Authorization: Bearer <API Key>`，没有其他自定义鉴权头。
+- 请求体：`model`、`messages`（system + user 两条）、`temperature`、`max_tokens`、`stream: false`；非流式请求，单次超时 45 秒，失败会按状态码重试。
+- 响应解析：读取 `choices[0].message.content`（字符串或文本片段数组）。`finish_reason=length` 时会自动把 `max_tokens` 加倍重试一次（上限 4096）；返回内容不是合法 JSON 或缺少字段时会自动纠错重试一次。
+- 本插件不会调用 `/models`、`/responses`、`/embeddings`、`/messages` 等其他接口，也不支持自定义请求头、额外请求参数、工具调用或图片输入。
+- Base URL 除 `localhost` / `127.0.0.1` 外必须使用 `https://`，且不能内嵌用户名密码。
+
+### 可直接使用的服务
+
+以下域名已写入 `manifest.json` 的 `optional_host_permissions`，在设置里填写对应 Base URL / API Key / 模型名后，保存、测试连接或生成时浏览器会弹窗请求该域名的访问权限，允许即可使用。模型名一栏可直接手动输入，下表示例仅作参考，实际以各厂商文档和控制台为准：
+
+| 服务 | Base URL 示例 | 模型名示例 | 说明 |
+|---|---|---|---|
+| OpenCode Go（默认） | `https://opencode.ai/inference/go/openai/v1` | `deepseek-v4.1-flash` | 默认配置，已内置站点权限 |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` | 官方 API |
+| Kimi / Moonshot | `https://api.moonshot.cn/v1` | 以控制台为准（如 `kimi-k2` 系列） | 官方 API |
+| 通义千问（DashScope 兼容模式） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` 等 | 必须用兼容模式地址 |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 以控制台为准（如 `glm-...`） | 官方 API |
+| 火山方舟（豆包） | `https://ark.cn-beijing.volces.com/api/v3` | 模型名或推理接入点 ID | 以方舟控制台为准 |
+| Ollama（本机） | `http://localhost:11434/v1` | 本地已拉取的模型名，如 `qwen3` | 需本机已启动 Ollama |
+| LM Studio（本机） | `http://localhost:1234/v1` | 已加载的模型名 | 需开启本地服务器 |
+
+### 接入其他服务或自建网关
+
+OpenRouter、硅基流动、OneAPI / NewAPI 等只要提供 OpenAI 兼容的 Chat Completions 接口，也可以使用，但需要先手动把域名加入 `manifest.json` 的 `optional_host_permissions`，例如：
+
+```json
+"optional_host_permissions": [
+  "https://openrouter.ai/*",
+  "https://api.siliconflow.cn/*"
+]
+```
+
+然后到扩展页点击“重新加载”，并在设置里填写该网关的 Base URL（通常以 `/v1` 结尾）、API Key 和模型名。没有加入白名单的域名，浏览器会拒绝扩展发起跨域请求，表现为 `Failed to fetch` 或权限申请失败。
+
+### 不适配的情况
+
+- **原生协议**：Anthropic Messages API（`/v1/messages`）、Gemini 原生 `generateContent`、OpenAI Responses API（`/responses`）等，不能直连；需要经过提供 OpenAI 兼容层的网关。
+- **特殊鉴权/地址格式**：Azure OpenAI（用 `api-key` 请求头、部署名和 `api-version` 查询参数）等非标准格式。
+- **拒绝 `temperature` 或 `max_tokens` 的模型**：部分推理模型会返回 400，或把额度耗在思考过程上导致空内容/JSON 截断；可换普通对话模型，或把温度调低后重试。
+- **弱模型**：本地小参数模型可能无法稳定输出插件要求的严格 JSON，会提示“模型返回格式异常，已自动重试仍失败”。
+- **强制流式或需要额外参数的接口**：本插件只发非流式请求，不支持流式输出、自定义头、额外请求字段、工具调用和多模态输入。
+- **模型列表不会自动同步**：设置页的模型下拉只是 OpenCode Go 的快照，其他厂商的模型名需要自己填。
+
+### 常见报错对照
+
+| 现象 | 大概率原因 |
+|---|---|
+| `401` / API Key 无效 | Key 填错、过期，或与当前 Base URL 不属于同一厂商 |
+| `403` | 没有该模型/订阅权限，或 Key 无权访问该接口 |
+| `400` / `404` / `422` | 模型名不对、Base URL 少了/多了路径前缀，或该模型不接受 `temperature` / `max_tokens` |
+| `429` | 请求频率超限、额度不足或并发受限 |
+| `Failed to fetch` / 网络错误 | Base URL 写错、域名未加入 `optional_host_permissions` 并授权、代理/网络不可达，或把本机服务地址写成了非 localhost |
+| 模型返回格式异常 | 模型不擅长按 JSON 输出、温度太高或输出被截断；换模型或把温度调低后重试 |
+
+- 权限说明：只申请 `storage`、`sidePanel` 以及 `www.zhipin.com`、`opencode.ai` 两个站点权限，不申请 `tabs`；其他厂商域名按需申请。
 
 ## 使用
 
